@@ -1,10 +1,8 @@
-﻿using Microsoft.AspNetCore.Http;
+﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using lesson16.Data;
 using lesson16.Models;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
-using System.Collections.Generic;
 
 namespace lesson16.Controllers
 {
@@ -20,67 +18,60 @@ namespace lesson16.Controllers
         }
 
         [HttpGet]
-        public IActionResult GetAll()
+        public async Task<IActionResult> GetAll()
         {
-            var products = new List<Product>();
+            var items = await _db.Products
+                .Where(p => p.IsActive)
+                .ToListAsync();
 
-            foreach (var product in _db.Products)
-            {
-                if (product.IsActive)
-                {
-                    products.Add(product);
-                }
-            }
-
-            return Ok(products);
+            return Ok(items);
         }
 
-        [Authorize(Roles = "Admin")]
         [HttpPost("add")]
-        public IActionResult Add(string name, decimal price, int stock)
+        [Authorize(Roles = "Admin")]
+        public async Task<IActionResult> Add(Product product)
         {
-            var product = new Product
-            {
-                Id = Guid.NewGuid(),
-                Name = name,
-                Price = price,
-                Stock = stock,
-                IsActive = true
-            };
+            product.Id = Guid.NewGuid();
+            product.IsActive = true;
 
             _db.Products.Add(product);
-            _db.SaveChanges();
+            await _db.SaveChangesAsync();
 
-            return Ok("добавил продукт");
+            return Ok(product);
         }
 
+        [HttpPut("{id}")]
         [Authorize(Roles = "Admin")]
-        [HttpPost("toggle/{id}")]
-        public IActionResult Toggle(Guid id)
+        public async Task<IActionResult> Update(Guid id, Product updated)
         {
-            Product? foundproduct = null;
+            var product = await _db.Products.FirstOrDefaultAsync(p => p.Id == id);
 
-            foreach (var p in _db.Products)
-            {
-                if (p.Id == id)
-                {
-                    foundproduct = p;
-                    break;
-                }
-            }
+            if (product == null)
+                return NotFound("товар не найден");
 
-            if (foundproduct == null)
-            {
-                return NotFound("не найдено");
-            }
+            product.Name = updated.Name;
+            product.Price = updated.Price;
+            product.Stock = updated.Stock;
 
+            await _db.SaveChangesAsync();
 
-            foundproduct.IsActive = !foundproduct.IsActive;
-            _db.SaveChanges();
-
-            return Ok($"Продукт {(foundproduct.IsActive ? "активирован" : "деактивирован")}");
+            return Ok(product);
         }
 
+        [HttpPost("toggle/{id}")]
+        [Authorize(Roles = "Admin")]
+        public async Task<IActionResult> Toggle(Guid id)
+        {
+            var product = await _db.Products.FirstOrDefaultAsync(p => p.Id == id);
 
+            if (product == null)
+                return NotFound("товар не найден");
+
+            product.IsActive = !product.IsActive;
+
+            await _db.SaveChangesAsync();
+
+            return Ok(product);
+        }
     }
 }

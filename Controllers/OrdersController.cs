@@ -1,10 +1,9 @@
-﻿using Microsoft.AspNetCore.Http;
+﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using lesson16.Data;
 using lesson16.Models;
-using Microsoft.AspNetCore.Authorization;
-using System;
-using System.Collections.Generic;
+using System.Security.Claims;
 
 namespace lesson16.Controllers
 {
@@ -19,111 +18,93 @@ namespace lesson16.Controllers
             _db = db;
         }
 
-        [Authorize(Roles = "Customer")]
         [HttpPost("create")]
-        public IActionResult Create(Guid[] productIds)
+        [Authorize(Roles = "Customer")]
+        public async Task<IActionResult> Create(Guid[] productIds)
         {
             if (productIds.Length == 0)
-            {
-                return BadRequest("нужно выбрать хотя бы один товар");
-            }
+                return BadRequest("не выбраны товары");
+
+            var userId = int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
 
             var order = new Order
             {
                 Id = Guid.NewGuid(),
-                UserId = Guid.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "")
+                UserId = userId,
+                Status = "New",
+                Items = new List<OrderItem>()
             };
 
             foreach (var id in productIds)
             {
-                Product? foundProduct = null;
+                var product = await _db.Products.FirstOrDefaultAsync(p => p.Id == id && p.IsActive);
 
-                foreach (var p in _db.Products)
-                {
-                    if (p.Id == id && p.IsActive)
-                    {
-                        foundProduct = p;
-                        break;
-                    }
-                }
+                if (product == null)
+                    return BadRequest("неправильныйй товар");
 
-                if (foundProduct == null)
-                {
-                    return BadRequest("товар не найден или не активен");
-                }
+                if (product.Stock <= 0)
+                    return BadRequest($"нет в наличии:: {product.Name}");
 
-                if (foundProduct.Stock <= 0)
-                {
-                    return BadRequest($"товара '{foundProduct.Name}' нет в наличии");
-                }
-
-                var item = new OrderItem
+                order.Items.Add(new OrderItem
                 {
                     Id = Guid.NewGuid(),
-                    ProductId = foundProduct.Id,
-                    ProductName = foundProduct.Name,
-                    Price = foundProduct.Price,
+                    ProductId = product.Id,
+                    ProductName = product.Name,
+                    Price = product.Price,
                     Quantity = 1
-                };
+                });
 
-                order.Items.Add(item);
-
-                foundProduct.Stock -= 1;
+                product.Stock -= 1;
             }
 
             _db.Orders.Add(order);
-            _db.SaveChanges();
+            await _db.SaveChangesAsync();
 
-            return Ok($"заказ {order.Id} создан, товаров: {order.Items.Count}");
+            return Ok(order);
         }
 
-        [Authorize(Roles = "Admin")]
-        [HttpGet("all")]
-        public IActionResult AllOrders()
+        [HttpGet("my")]
+        [Authorize(Roles = "Customer")]
+        public async Task<IActionResult> MyOrders()
         {
-            var orders = new List<Order>();
-            foreach (var o in _db.Orders)
-            {
-                orders.Add(o);
-            }
+            var userId = int.Parse(User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
+
+            var orders = await _db.Orders
+                .Include(o => o.Items)
+                .Where(o => o.UserId == userId)
+                .ToListAsync();
+
             return Ok(orders);
         }
 
+        [HttpGet("all")]
         [Authorize(Roles = "Admin")]
-        [HttpPost("status/{orderId}")]
-        public IActionResult ChangeStatus(Guid orderId, string status)
+        public async Task<IActionResult> All()
         {
-            Order? foundOrder = null;
+            var orders = await _db.Orders
+                .Include(o => o.Items)
+                .ToListAsync();
 
-            foreach (var o in _db.Orders)
-            {
-                if (o.Id == orderId)
-                {
-                    foundOrder = o;
-                    break;
-                }
-            }
-
-            if (foundOrder == null)
-            {
-                return NotFound("Заказ не найден");
-            }
-
-            if (foundOrder.Status == "Completed" || foundOrder.Status == "Cancelled")
-            {
-                return BadRequest("Нельзя изменить финальный статус");
-            }
-
-            if (status != "New" && status != "Processing" && status != "Completed" && status != "Cancelled")
-            {
-                return BadRequest("Недопустимый статус");
-            }
-
-            foundOrder.Status = status;
-            _db.SaveChanges();
-
-            return Ok($"Статус заказа {orderId} изменён на {status}");
+            return Ok(orders);
         }
 
+        [HttpPost("status/{id}")]
+        [Authorize(Roles = "Admin")]
+        public async Task<IActionResult> ChangeStatus(Guid id, string status)
+        {
+            var order = await _db.Orders.FirstOrDefaultAsync(o => o.Id == id);
+
+            if (order == null)
+                return NotFound();
+
+            if (order.Status == "Completed" || order.Status == "Cancelled")
+                return BadRequest("финальный статус нельзя изменить");
+
+            order.Status = status;
+
+            await _db.SaveChangesAsync();
+
+            return Ok(order);
+        }
     }
 }
